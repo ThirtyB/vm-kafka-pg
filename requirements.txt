@@ -1,0 +1,4 @@
+kazoo
+kafka-python
+confluent-kafka
+psycopg2-binary
