@@ -7,14 +7,16 @@ from contextlib import closing
 from confluent_kafka import Consumer
 import psycopg2
 
+from config import CONFIG
+
 
 def get_pg_conn():
     return psycopg2.connect(
-        host=os.getenv("PG_HOST", "192.168.42.166"),
-        port=int(os.getenv("PG_PORT", "5432")),
-        dbname=os.getenv("PG_DB", "exampledb"),
-        user=os.getenv("PG_USER", "user1"),
-        password=os.getenv("PG_PASSWORD", "123456"),
+        host=CONFIG["PG_HOST"],
+        port=CONFIG["PG_PORT"],
+        dbname=CONFIG["PG_DB"],
+        user=CONFIG["PG_USER"],
+        password=CONFIG["PG_PASSWORD"],
     )
 
 
@@ -111,19 +113,15 @@ def _int(value, default=None):
 
 
 def main() -> int:
-    bootstrap = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "192.168.42.56:9092")
-    topic = os.getenv("KAFKA_TOPIC", "node_monitor")
-    group_id = os.getenv("KAFKA_GROUP_ID", "node-monitor-to-pg")
-
     consumer = Consumer(
         {
-            "bootstrap.servers": bootstrap,
-            "group.id": group_id,
-            "auto.offset.reset": "earliest",
-            "enable.auto.commit": True,
+            "bootstrap.servers": CONFIG["KAFKA_BOOTSTRAP_SERVERS"],
+            "group.id": CONFIG["KAFKA_GROUP_ID"],
+            "auto.offset.reset": CONFIG["AUTO_OFFSET_RESET"],
+            "enable.auto.commit": CONFIG["ENABLE_AUTO_COMMIT"],
         }
     )
-    consumer.subscribe([topic])
+    consumer.subscribe([CONFIG["KAFKA_TOPIC"]])
 
     shutdown = {"flag": False}
 
@@ -137,11 +135,11 @@ def main() -> int:
         ensure_table(conn)
 
         print(
-            f"Consuming from '{topic}' at '{bootstrap}', writing into Postgres {os.getenv('PG_HOST', 'localhost')}"
+            f"Consuming from '{CONFIG['KAFKA_TOPIC']}' at '{CONFIG['KAFKA_BOOTSTRAP_SERVERS']}', writing into Postgres {CONFIG['PG_HOST']}"
         )
         try:
             while not shutdown["flag"]:
-                msg = consumer.poll(1.0)
+                msg = consumer.poll(CONFIG["POLL_TIMEOUT_MS"] / 1000.0)
                 if msg is None:
                     continue
                 if msg.error():

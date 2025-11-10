@@ -4,14 +4,16 @@ services:
   kafka:
     image: bitnami/kafka:3.6
     container_name: kafka-demo
+    env_file:
+      - .env
     environment:
       - KAFKA_ENABLE_KRAFT=yes
       - KAFKA_CFG_NODE_ID=1
       - KAFKA_CFG_PROCESS_ROLES=controller,broker
       - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
       - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093
-      # 将下面的 IP 替换为你的宿主机 IP，供远程客户端访问；本机使用可保留 localhost
-      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://192.168.190.56.:9092
+      # 使用环境变量配置 advertised listeners
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://${KAFKA_ADVERTISED_HOST:-localhost}:9092
       - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=1@kafka:9093
       - KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE=true
     ports:

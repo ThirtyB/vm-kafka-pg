@@ -1,103 +1,93 @@
-# Python Kafka 生产者/消费者示例（Windows 友好）
+# VM Kafka PostgreSQL 监控数据收集器
 
-本示例使用 `kafka-python` 实现最小可运行的生产者、消费者，并提供 `docker-compose` 在本地快速启动单节点 Kafka（KRaft，无需 Zookeeper）。
+本项目用于从 Kafka 消费节点监控数据并存储到 PostgreSQL 数据库。
 
-## 目录结构
+## 项目结构
 
-- `producer.py`: 发送消息到 Kafka 主题
-- `consumer.py`: 从 Kafka 主题消费消息
-- `create_topic.py`: 创建主题的辅助脚本
-- `docker-compose.yml`: 本地启动 Kafka（KRaft 单节点）
-- `requirements.txt`: Python 依赖
+```
+vm-kafka-postgres/
+├── config.example.py      # 配置文件示例
+├── .env.example           # 环境变量示例
+├── docker-compose.yml     # Docker Compose 配置
+├── docker-compose.example.yml # Docker Compose 示例
+├── consumer_to_pg.py      # 主程序
+├── requirements.txt       # Python 依赖
+├── .gitignore            # Git 忽略规则
+└── README.md             # 项目说明
+```
 
-## 准备环境
+## 快速开始
 
-1) 安装依赖（建议虚拟环境）
+### 1. 安装依赖
 
-```powershell
-# 在项目根目录执行
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+```bash
 pip install -r requirements.txt
 ```
 
-2) 启动本地 Kafka（需要 Docker Desktop）
+### 2. 配置环境
 
-```powershell
-# 在项目根目录执行
-docker compose up -d
-# 等待容器健康就绪（首次启动可能需要 10-20 秒）
+1. 复制配置文件示例：
+   ```bash
+   cp config.example.py config.py
+   cp .env.example .env
+   ```
+
+2. 编辑配置文件，修改为实际配置：
+   - `config.py` - Python 配置文件
+   - `.env` - 环境变量文件
+
+### 3. 启动 Kafka (使用 Docker)
+
+```bash
+docker-compose up -d
 ```
 
-> 默认对外地址为 `localhost:9092`，并开启自动创建主题。
->
-> 远程访问提示：如果需要让其他机器访问该 Kafka，请在 `docker-compose.yml` 中将
-> `KAFKA_CFG_ADVERTISED_LISTENERS` 的 `localhost` 替换为宿主机的实际 IP（例如 `192.168.x.x:9092`），
-> 修改后需 `docker compose up -d` 重新启动。客户端应使用与之匹配的地址作为 `--bootstrap`。
+### 4. 运行消费者
 
-3) （可选）显式创建主题
-
-```powershell
-python create_topic.py --bootstrap localhost:9092 --topic demo-topic --partitions 1 --replication-factor 1
+```bash
+python consumer_to_pg.py
 ```
 
-## 运行消费者
+## 配置说明
 
-先启动消费者观察消息：
+### 配置文件优先级
 
-```powershell
-python consumer.py --bootstrap localhost:9092 --topic demo-topic --group demo-group --from-beginning
+1. 环境变量（最高优先级）
+2. `config.py` 中的配置
+3. 默认值（最低优先级）
+
+### 主要配置项
+
+- **PostgreSQL**: 数据库连接信息
+- **Kafka**: 消息队列连接信息
+- **应用配置**: 消费者行为配置
+
+## 环境变量
+
+在 `.env` 文件中设置以下环境变量：
+
+```bash
+# PostgreSQL 配置
+PG_HOST=localhost
+PG_PORT=5432
+PG_DB=mydatabase
+PG_USER=myuser
+PG_PASSWORD=mypassword
+
+# Kafka 配置
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+KAFKA_TOPIC=node_monitor
+KAFKA_GROUP_ID=node-monitor-to-pg
+KAFKA_ADVERTISED_HOST=localhost
+
+# 应用配置
+AUTO_OFFSET_RESET=earliest
+ENABLE_AUTO_COMMIT=true
+POLL_TIMEOUT_MS=1000
 ```
 
-参数说明：
-- `--bootstrap`: Kafka 地址，默认 `localhost:9092`
-- `--topic`: 主题名，默认 `demo-topic`
-- `--group`: 消费组，默认 `demo-group`
-- `--from-beginning`: 从最早偏移量开始消费
+## 注意事项
 
-## 运行生产者
-
-新开一个终端（保持消费者运行），发送一些消息：
-
-```powershell
-python producer.py --bootstrap localhost:9092 --topic demo-topic --count 10 --delay-ms 300 --key demo
-```
-
-参数说明：
-- `--count`: 发送消息数量（0 表示无限循环）
-- `--delay-ms`: 发送间隔（毫秒）
-- `--key`: 可选的固定消息 key（便于基于 key 的分区定位）
-
-生产者会输出每条消息被写入的分区与偏移量；消费者会实时打印收到的消息。
-
-## 环境变量支持
-
-也可以通过环境变量配置，脚本会自动读取：
-
-- `KAFKA_BOOTSTRAP_SERVERS`（如：`localhost:9092`）
-- `KAFKA_TOPIC`（如：`demo-topic`）
-- `KAFKA_GROUP_ID`（消费者使用）
-- `COUNT`、`DELAY_MS`、`KEY`（生产者使用）
-
-## 常见问题
-
-- 如果无法连接 `localhost:9092`，请确认 Docker 已启动、容器正常运行：
-  ```powershell
-  docker ps
-  docker logs kafka-demo --since 5m
-  ```
-- 如果你使用的是远程 Kafka，请将 `--bootstrap` 替换为实际地址。
-- Windows PowerShell 执行脚本时若遇到执行策略限制，可在管理员权限下运行：
-  ```powershell
-  Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-  ```
-
-## 停止与清理
-
-```powershell
-docker compose down
-```
-
-保留数据请自行挂载卷；此示例默认不会持久化到宿主机。
-
-
+- Git 只跟踪示例文件（`*.example.*`）
+- 实际配置文件（`config.py`, `.env`）已被添加到 `.gitignore`
+- 部署时请确保复制并配置正确的配置文件
