@@ -2,12 +2,10 @@ import json
 import os
 import signal
 import sys
-from contextlib import closing
 
 from confluent_kafka import Consumer
 import psycopg2
-
-from config import CONFIG
+from psycopg2 import OperationalError, InterfaceError
 
 
 def get_pg_conn():
@@ -112,6 +110,16 @@ def _int(value, default=None):
         return int(f) if f is not None else default
 
 
+def new_int(value, default=None):
+    try:
+        if value is None:
+            return default
+        return int(value)
+    except Exception:
+        f = _num(value, None)
+        return int(f) if f is not None else default
+
+
 def main() -> int:
     consumer = Consumer(
         {
@@ -131,87 +139,131 @@ def main() -> int:
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
 
-    with closing(get_pg_conn()) as conn:
+    conn = None
+    try:
+        conn = get_pg_conn()
         ensure_table(conn)
-
         print(
             f"Consuming from '{CONFIG['KAFKA_TOPIC']}' at '{CONFIG['KAFKA_BOOTSTRAP_SERVERS']}', writing into Postgres {CONFIG['PG_HOST']}"
         )
-        try:
-            while not shutdown["flag"]:
-                msg = consumer.poll(CONFIG["POLL_TIMEOUT_MS"] / 1000.0)
-                if msg is None:
-                    continue
-                if msg.error():
-                    print(f"Consumer error: {msg.error()}")
-                    continue
-
+        
+        def reconnect_if_needed(exc):
+            """检查错误是否为连接问题，如果是则重连"""
+            # 检查是否为psycopg2的连接相关错误
+            is_connection_error = (
+                isinstance(exc, (OperationalError, InterfaceError)) or
+                "connection already closed" in str(exc).lower() or
+                "connection closed" in str(exc).lower() or
+                "server closed" in str(exc).lower() or
+                "connection" in str(exc).lower() and "closed" in str(exc).lower()
+            )
+            
+            if is_connection_error:
+                nonlocal conn
+                print(f"Connection error detected: {exc}. Attempting to reconnect...")
                 try:
-                    payload_str = msg.value().decode("utf-8")
-                    data = json.loads(payload_str)
-                except Exception as exc:  # noqa: BLE001
-                    print(f"Skipping malformed JSON: {exc}; value={msg.value()!r}")
-                    continue
+                    if conn:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                    conn = get_pg_conn()
+                    ensure_table(conn)
+                    print("Successfully reconnected to Postgres")
+                    return True
+                except Exception as reconnect_exc:
+                    print(f"Failed to reconnect: {reconnect_exc}")
+                    return False
+            return False
+        
+        while not shutdown["flag"]:
+            msg = consumer.poll(1.0)
+            if msg is None:
+                continue
+            if msg.error():
+                print(f"Consumer error: {msg.error()}")
+                continue
 
-                # Expecting {"node_monitor_info": { ... }}
-                info = data.get("node_monitor_info", {}) if isinstance(data, dict) else {}
-                ip = str(info.get("ip", ""))
-                ts = int(info.get("timestamp", 0))
-                if not ip or ts <= 0:
-                    print("Skipping message missing ip/timestamp")
-                    continue
+            try:
+                payload_str = msg.value().decode("utf-8")
+                data = json.loads(payload_str)
+            except Exception as exc:  # noqa: BLE001
+                print(f"Skipping malformed JSON: {exc}; value={msg.value()!r}")
+                continue
 
-                cpu = info.get("cpu", {}) or {}
-                mem = info.get("memory", {}) or {}
-                swap = info.get("swap", {}) or {}
-                disk = info.get("disk", {}) or {}
-                net = info.get("network", {}) or {}
-                row = {
-                    "ip": ip,
-                    "ts": _int(info.get("timestamp"), 0),
-                    # cpu
-                    "cpu_usr": _num(cpu.get("cpu_usr")),
-                    "cpu_sys": _num(cpu.get("cpu_sys")),
-                    "cpu_iow": _num(cpu.get("cpu_iow")),
-                    # memory
-                    "mem_total": _int(mem.get("total")),
-                    "mem_free": _int(mem.get("free")),
-                    "mem_buff": _int(mem.get("buff")),
-                    "mem_cache": _int(mem.get("cache")),
-                    # swap
-                    "swap_total": _int(swap.get("total")),
-                    "swap_used": _int(swap.get("used")),
-                    "swap_in": _int(swap.get("swap_in")),
-                    "swap_out": _int(swap.get("swap_out")),
-                    "system_in": _int(swap.get("system_in")),
-                    "system_cs": _int(swap.get("system_cs")),
-                    # disk
-                    "disk_name": str(disk.get("name")) if disk.get("name") is not None else None,
-                    "disk_total": _int(disk.get("total")),
-                    "disk_used": _int(disk.get("used")),
-                    "disk_used_percent": _num(disk.get("used_percent")),
-                    "disk_iops": _int(disk.get("iops")),
-                    "disk_r": _int(disk.get("disk_r")),
-                    "disk_w": _int(disk.get("disk_w")),
-                    # network
-                    "net_rx_kbytes": _num(net.get("rx_kbytes")),
-                    "net_tx_kbytes": _num(net.get("tx_kbytes")),
-                    "net_rx_kbps": _num(net.get("rx_kbps")),
-                    "net_tx_kbps": _num(net.get("tx_kbps")),
-                    # misc
-                    "version": str(info.get("version")) if info.get("version") is not None else None,
-                }
+            # Expecting {"node_monitor_info": { ... }}
+            info = data.get("node_monitor_info", {}) if isinstance(data, dict) else {}
+            ip = str(info.get("ip", ""))
+            ts = int(info.get("timestamp", 0))
+            if not ip or ts <= 0:
+                print("Skipping message missing ip/timestamp")
+                continue
 
-                try:
-                    insert_metrics(conn, row)
-                    print(
-                        f"Inserted metrics ip={ip} ts={ts} offset={msg.offset()} partition={msg.partition()}"
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    print(f"Failed to insert into Postgres: {exc}")
+            cpu = info.get("cpu", {}) or {}
+            mem = info.get("memory", {}) or {}
+            swap = info.get("swap", {}) or {}
+            disk = info.get("disk", {}) or {}
+            net = info.get("network", {}) or {}
+            row = {
+                "ip": ip,
+                "ts": _int(info.get("timestamp"), 0),
+                # cpu
+                "cpu_usr": _num(cpu.get("cpu_usr")),
+                "cpu_sys": _num(cpu.get("cpu_sys")),
+                "cpu_iow": _num(cpu.get("cpu_iow")),
+                # memory
+                "mem_total": _int(mem.get("total")),
+                "mem_free": _int(mem.get("free")),
+                "mem_buff": _int(mem.get("buff")),
+                "mem_cache": _int(mem.get("cache")),
+                # swap
+                "swap_total": _int(swap.get("total")),
+                "swap_used": _int(swap.get("used")),
+                "swap_in": _int(swap.get("swap_in")),
+                "swap_out": _int(swap.get("swap_out")),
+                "system_in": _int(swap.get("system_in")),
+                "system_cs": _int(swap.get("system_cs")),
+                # disk
+                "disk_name": str(disk.get("name")) if disk.get("name") is not None else None,
+                "disk_total": _int(disk.get("total")),
+                "disk_used": _int(disk.get("used")),
+                "disk_used_percent": _num(disk.get("used_percent")),
+                "disk_iops": _int(disk.get("iops")),
+                "disk_r": _int(disk.get("disk_r")),
+                "disk_w": _int(disk.get("disk_w")),
+                # network
+                "net_rx_kbytes": _num(net.get("rx_kbytes")),
+                "net_tx_kbytes": _num(net.get("tx_kbytes")),
+                "net_rx_kbps": _num(net.get("rx_kbps")),
+                "net_tx_kbps": _num(net.get("tx_kbps")),
+                # misc
+                "version": str(info.get("version")) if info.get("version") is not None else None,
+            }
 
-        finally:
-            consumer.close()
+            try:
+                insert_metrics(conn, row)
+                print(
+                    f"Inserted metrics ip={ip} ts={ts} offset={msg.offset()} partition={msg.partition()}"
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"Failed to insert into Postgres: {exc}")
+                # 尝试重连并重试
+                if reconnect_if_needed(exc):
+                    try:
+                        insert_metrics(conn, row)
+                        print(
+                            f"Inserted metrics after reconnect ip={ip} ts={ts} offset={msg.offset()} partition={msg.partition()}"
+                        )
+                    except Exception as retry_exc:  # noqa: BLE001
+                        print(f"Failed to insert after reconnect: {retry_exc}")
+
+    finally:
+        consumer.close()
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     return 0
 
