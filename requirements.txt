@@ -1,7 +1,13 @@
-kazoo
-kafka-python
-confluent-kafka
-psycopg2-binary
+# 核心依赖
+confluent-kafka>=2.0.0
+psycopg2-binary>=2.9.0
+
+# 测试依赖
 pytest>=7.0.0
 pytest-cov>=4.0.0
 pytest-mock>=3.10.0
+
+# 开发工具（可选）
+black>=22.0.0
+flake8>=5.0.0
+mypy>=1.0.0

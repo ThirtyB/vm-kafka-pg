@@ -7,6 +7,8 @@ from confluent_kafka import Consumer
 import psycopg2
 from psycopg2 import OperationalError, InterfaceError
 
+from config import CONFIG
+
 
 def get_pg_conn():
     return psycopg2.connect(
