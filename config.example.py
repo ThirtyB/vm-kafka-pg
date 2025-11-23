@@ -28,6 +28,12 @@ def load_config() -> Dict[str, Any]:
         "AUTO_OFFSET_RESET": os.getenv("AUTO_OFFSET_RESET", "earliest"),
         "ENABLE_AUTO_COMMIT": os.getenv("ENABLE_AUTO_COMMIT", "true").lower() == "true",
         "POLL_TIMEOUT_MS": int(os.getenv("POLL_TIMEOUT_MS", "1000")),
+        
+        # 心跳配置
+        "HEARTBEAT_ENABLED": os.getenv("HEARTBEAT_ENABLED", "true").lower() == "true",
+        "HEARTBEAT_URL": os.getenv("HEARTBEAT_URL", "http://127.0.0.1:8000/heartbeat/report"),
+        "HEARTBEAT_INTERVAL": int(os.getenv("HEARTBEAT_INTERVAL", "60")),  # 秒
+        "SERVICE_NAME": os.getenv("SERVICE_NAME", "kafka"),
     }
     
     return config

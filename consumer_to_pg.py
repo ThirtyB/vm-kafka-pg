@@ -2,6 +2,10 @@ import json
 import os
 import signal
 import sys
+import threading
+import time
+import socket
+import requests
 
 from confluent_kafka import Consumer
 import psycopg2
@@ -175,6 +179,77 @@ def _int(value, default=None):
         return int(f) if f is not None else default
 
 
+def get_local_ip():
+    """获取本机IP地址"""
+    try:
+        # 创建一个socket连接到远程地址来获取本地IP
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # 连接到一个公共DNS服务器（不会实际发送数据）
+        s.connect(("8.8.8.8", 80))
+        local_ip = s.getsockname()[0]
+        s.close()
+        return local_ip
+    except Exception:
+        # 如果上述方法失败，尝试获取主机名对应的IP
+        try:
+            hostname = socket.gethostname()
+            local_ip = socket.gethostbyname(hostname)
+            return local_ip
+        except Exception:
+            return "127.0.0.1"  # 最后的备选方案
+
+
+def send_heartbeat():
+    """发送心跳到后端服务"""
+    if not CONFIG["HEARTBEAT_ENABLED"]:
+        return
+    
+    try:
+        local_ip = get_local_ip()
+        url = CONFIG["HEARTBEAT_URL"]
+        
+        payload = {
+            "ip_address": local_ip,
+            "service_name": CONFIG["SERVICE_NAME"]
+        }
+        
+        headers = {
+            "accept": "application/json",
+            "Content-Type": "application/json"
+        }
+        
+        response = requests.post(url, json=payload, headers=headers, timeout=10)
+        
+        if response.status_code == 200:
+            print(f"Heartbeat sent successfully: {local_ip} -> {url}")
+        else:
+            print(f"Heartbeat failed: {response.status_code} - {response.text}")
+            
+    except requests.exceptions.RequestException as e:
+        print(f"Heartbeat request failed: {e}")
+    except Exception as e:
+        print(f"Heartbeat error: {e}")
+
+
+def heartbeat_worker(shutdown_flag):
+    """心跳工作线程"""
+    interval = CONFIG["HEARTBEAT_INTERVAL"]
+    
+    print(f"Heartbeat worker started, interval: {interval}s")
+    
+    while not shutdown_flag["flag"]:
+        try:
+            send_heartbeat()
+        except Exception as e:
+            print(f"Heartbeat worker error: {e}")
+        
+        # 等待指定间隔时间，但要响应关闭信号
+        for _ in range(interval):
+            if shutdown_flag["flag"]:
+                break
+            time.sleep(1)
+
+
 def new_int(value, default=None):
     try:
         if value is None:
@@ -203,6 +278,16 @@ def main() -> int:
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
+    
+    # 启动心跳线程
+    heartbeat_thread = None
+    if CONFIG["HEARTBEAT_ENABLED"]:
+        heartbeat_thread = threading.Thread(
+            target=heartbeat_worker, 
+            args=(shutdown,),
+            daemon=True
+        )
+        heartbeat_thread.start()
 
     conn = None
     try:
